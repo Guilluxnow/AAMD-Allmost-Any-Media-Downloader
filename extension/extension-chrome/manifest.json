@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Video Downloader Bridge",
+  "version": "1.0.0",
+  "description": "Envoie une vidéo par popup ou clic droit vers Video Downloader (yt-dlp).",
+  "permissions": [
+    "contextMenus",
+    "activeTab",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:58765/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Video Downloader Bridge",
+    "default_popup": "popup.html"
+  }
+}

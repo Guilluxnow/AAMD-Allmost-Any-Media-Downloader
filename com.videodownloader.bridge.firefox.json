@@ -1,0 +1,9 @@
+{
+    "path":  "C:\\Users\\GUILA\\Documents\\youtube_downloader\\native_host.bat",
+    "description":  "Lance Video Downloader depuis Firefox",
+    "name":  "com.videodownloader.bridge",
+    "allowed_extensions":  [
+                               "video-downloader-bridge@local.dev"
+                           ],
+    "type":  "stdio"
+}

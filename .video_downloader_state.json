@@ -1,0 +1,10 @@
+{
+  "settings": {
+    "auto_resume": true,
+    "concurrency": "3",
+    "download_path": "/mnt/g/video_downloader",
+    "impersonate": false,
+    "playlist": false
+  },
+  "jobs": []
+}

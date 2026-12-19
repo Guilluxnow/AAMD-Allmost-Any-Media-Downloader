@@ -1,0 +1,9 @@
+{
+    "path":  "C:\\Users\\GUILA\\Documents\\youtube_downloader\\native_host.bat",
+    "description":  "Lance Video Downloader depuis Chrome/Edge",
+    "name":  "com.videodownloader.bridge",
+    "allowed_origins":  [
+                            "chrome-extension://mbhjkinfpdoicooaoolpieobhkmabfhk/"
+                        ],
+    "type":  "stdio"
+}
