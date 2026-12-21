@@ -3,6 +3,7 @@
     "auto_resume": true,
     "concurrency": "3",
     "download_path": "/mnt/g/video_downloader",
+    "cookies_file": "/mnt/c/Users/GUILA/Documents/youtube_downloader/cookies.txt",
     "impersonate": false,
     "playlist": false
   },

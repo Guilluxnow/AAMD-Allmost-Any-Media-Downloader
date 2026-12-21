@@ -6,10 +6,12 @@
   "permissions": [
     "contextMenus",
     "activeTab",
-    "nativeMessaging"
+    "nativeMessaging",
+    "cookies"
   ],
   "host_permissions": [
-    "http://127.0.0.1:58765/*"
+    "http://127.0.0.1:58765/*",
+    "*://*.youtube.com/*"
   ],
   "background": {
     "service_worker": "background.js"
