@@ -1,4 +1,4 @@
-# YouTube Downloader
+# AAMD Downloader
 
 A universal video and audio downloader with a graphical interface, built with Python and yt-dlp.
 
