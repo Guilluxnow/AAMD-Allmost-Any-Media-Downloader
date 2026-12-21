@@ -6,6 +6,7 @@ const urlBox = document.getElementById("url-box");
 const chkPlaylist = document.getElementById("chk-playlist");
 const plBadge = document.getElementById("pl-badge");
 const feedbackEl = document.getElementById("feedback");
+const btnCookies = document.getElementById("btn-cookies");
 
 const buttons = {
   analyze: document.getElementById("btn-analyze"),
@@ -78,8 +79,9 @@ async function init() {
 async function sendAction(action, format) {
   if (!currentUrl) return;
   setButtonsEnabled(false);
+  btnCookies.disabled = true;
   feedbackEl.textContent = appOnline
-    ? "Envoi en cours..."
+    ? "Synchronisation et envoi..."
     : "Démarrage de l'application puis envoi...";
 
   try {
@@ -101,12 +103,35 @@ async function sendAction(action, format) {
     } else {
       feedbackEl.textContent = "❌ " + (res?.error || "Échec de l'envoi.");
       setButtonsEnabled(true);
+      btnCookies.disabled = false;
     }
   } catch (err) {
     feedbackEl.textContent = "❌ " + err.message;
     setButtonsEnabled(true);
+    btnCookies.disabled = false;
   }
 }
+
+btnCookies.addEventListener("click", async () => {
+  btnCookies.disabled = true;
+  feedbackEl.textContent = "Lecture et envoi des cookies YouTube...";
+  try {
+    const res = await sendRuntimeMessage({ type: "SYNC_YOUTUBE_COOKIES" });
+    if (res && res.ok) {
+      appOnline = true;
+      connEl.textContent = "🟢 Connecté à Video Downloader";
+      feedbackEl.textContent = res.loggedIn
+        ? `🍪 ${res.count} cookies YouTube synchronisés (session connectée).`
+        : `⚠️ ${res.count} cookies envoyés, mais vous ne semblez pas connecté sur youtube.com.`;
+    } else {
+      feedbackEl.textContent = "❌ " + (res?.error || "Échec de synchronisation.");
+    }
+  } catch (err) {
+    feedbackEl.textContent = "❌ " + err.message;
+  } finally {
+    btnCookies.disabled = false;
+  }
+});
 
 buttons.analyze.addEventListener("click", () => sendAction("analyze", "video"));
 buttons.video.addEventListener("click", () => sendAction("download", "video"));

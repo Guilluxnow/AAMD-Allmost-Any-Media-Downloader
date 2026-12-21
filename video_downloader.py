@@ -2,6 +2,7 @@
 """
 Universal Video & Audio Downloader (yt-dlp + Tkinter)
 - Création automatique des sous-dossiers vidéos/ et music/
+- Synchronisation directe des cookies YouTube depuis l'extension navigateur (/cookies)
 - Métadonnées audio complètes (Artiste, Titre, Album, Année, Genre, Piste, Pochette)
   via yt-dlp + scraper iTunes/MusicBrainz, écrites en ID3v2.3 (MP3) et M4A (AAC)
 - Gestion rapide des playlists piste par piste (extract_flat)
@@ -242,13 +243,7 @@ def _lookup_musicbrainz_metadata(query, title_tokens):
 
 
 def resolve_music_metadata(info, cancel_event=None):
-    """
-    Construit les métadonnées audio complètes depuis :
-    1) Les métadonnées yt-dlp (artist, track, album, release_year...)
-    2) Le scraper Internet (iTunes puis MusicBrainz) pour enrichir Album, Année, Genre, Piste, Pochette
-    3) Le motif 'Artiste - Titre' si présent
-    Laisse 'artist' à None si aucun artiste fiable n'est trouvé (téléchargement direct dans music/).
-    """
+    """Construit les métadonnées audio complètes depuis yt-dlp + scraper iTunes/MusicBrainz."""
     meta = {
         "artist": None,
         "album_artist": None,
@@ -266,7 +261,6 @@ def resolve_music_metadata(info, cancel_event=None):
         return meta
 
     try:
-        # 1. Métadonnées directes yt-dlp
         artists_list = info.get("artists")
         if isinstance(artists_list, list) and artists_list:
             first_artist = str(artists_list[0]).strip()
@@ -311,7 +305,6 @@ def resolve_music_metadata(info, cancel_event=None):
         if cancel_event and cancel_event.is_set():
             return meta
 
-        # 2. Enrichissement via iTunes / MusicBrainz si artiste, album ou genre manquant
         need_scrape = not meta["artist"] or not meta["album"] or not meta["genre"]
         if need_scrape and cleaned_title:
             query = f"{meta['artist']} {meta['title']}" if meta["artist"] else cleaned_title
@@ -349,7 +342,6 @@ def resolve_music_metadata(info, cancel_event=None):
                 if scraped.get("cover_url"):
                     meta["cover_url"] = scraped["cover_url"]
 
-        # 3. Repli motif "Artiste - Morceau" dans le titre si toujours pas d'artiste
         if not meta["artist"]:
             for sep in (" - ", " – ", " — "):
                 if sep in cleaned_title:
@@ -572,6 +564,22 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "Not found"})
 
     def do_POST(self):
+        if self.path == "/cookies":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length)
+                data = json.loads(raw.decode("utf-8"))
+                cookies_txt = data.get("cookies_txt") or ""
+                count = int(data.get("count") or 0)
+                if not cookies_txt.strip() or count == 0:
+                    self._send_json(400, {"error": "Aucun cookie reçu"})
+                    return
+                self.server.app.root.after(0, self.server.app.handle_extension_cookies, cookies_txt, count)
+                self._send_json(200, {"status": "saved", "count": count})
+            except Exception as e:
+                self._send_json(400, {"error": str(e)})
+            return
+
         if self.path != "/enqueue":
             self._send_json(404, {"error": "Not found"})
             return
@@ -638,13 +646,14 @@ class VideoDownloaderGUI:
     def __init__(self, root):
         self.root = root
         self.root.title("Téléchargeur Vidéo & Audio — Multi-Jobs (yt-dlp)")
-        self.root.geometry("950x650")
-        self.root.minsize(800, 520)
+        self.root.geometry("950x670")
+        self.root.minsize(800, 540)
 
         self.url_var = tk.StringVar()
         self.format_var = tk.StringVar(value="Vidéo (Meilleure fusion)")
         self.quality_var = tk.StringVar(value=self.AUTO_CHOICE["label"])
         self.download_path = tk.StringVar(value=APP_DIR)
+        self.cookies_path = tk.StringVar(value="")
         self.playlist_var = tk.BooleanVar(value=False)
         self.impersonate_var = tk.BooleanVar(value=False)
         self.auto_resume_var = tk.BooleanVar(value=True)
@@ -672,7 +681,8 @@ class VideoDownloaderGUI:
 
         self.create_widgets()
         self.url_var.trace_add("write", self._on_url_modified)
-        self.download_path.trace_add("write", self._on_download_path_modified)
+        self.download_path.trace_add("write", self._on_path_var_modified)
+        self.cookies_path.trace_add("write", self._on_path_var_modified)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close_requested)
 
         self._load_state()
@@ -690,7 +700,20 @@ class VideoDownloaderGUI:
         if not HAS_CURL_CFFI:
             self.log("ℹ️ curl_cffi absent : certains sites protégés peuvent nécessiter yt-dlp[default,curl-cffi,deno].")
 
-    # --- Dossiers & Persistance ---
+    # --- Dossiers, Cookies & Persistance ---
+
+    def _get_valid_cookiefile(self):
+        p = normalize_user_path(self.cookies_path.get())
+        if p and os.path.isfile(p):
+            try:
+                with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        s = line.strip()
+                        if s and not s.startswith("#"):
+                            return p
+            except OSError:
+                pass
+        return None
 
     def _ensure_current_subdirs(self):
         target = normalize_user_path(self.download_path.get()) or APP_DIR
@@ -706,7 +729,13 @@ class VideoDownloaderGUI:
         self._ensure_current_subdirs()
         self._save_state()
 
-    def _on_download_path_modified(self, *_args):
+    def _on_cookies_commit(self, _event=None):
+        normalized = normalize_user_path(self.cookies_path.get())
+        if normalized != self.cookies_path.get():
+            self.cookies_path.set(normalized)
+        self._save_state()
+
+    def _on_path_var_modified(self, *_args):
         if self._is_loading_state:
             return
         if self._path_save_after_id:
@@ -735,12 +764,14 @@ class VideoDownloaderGUI:
                 })
 
         current_dir = normalize_user_path(self.download_path.get()) or APP_DIR
+        current_cookies = normalize_user_path(self.cookies_path.get())
 
         payload = {
             "settings": {
                 "auto_resume": self.auto_resume_var.get(),
                 "concurrency": self.concurrency_var.get(),
                 "download_path": current_dir,
+                "cookies_file": current_cookies,
                 "impersonate": self.impersonate_var.get(),
                 "playlist": self.playlist_var.get(),
             },
@@ -781,6 +812,10 @@ class VideoDownloaderGUI:
             if saved_dir:
                 self.download_path.set(saved_dir)
 
+            saved_cookies = normalize_user_path(settings.get("cookies_file"))
+            if saved_cookies:
+                self.cookies_path.set(saved_cookies)
+
             if "impersonate" in settings:
                 self.impersonate_var.set(bool(settings["impersonate"]))
             if "playlist" in settings:
@@ -819,6 +854,12 @@ class VideoDownloaderGUI:
                 restored_count += 1
         finally:
             self._is_loading_state = False
+
+        if self.cookies_path.get():
+            if self._get_valid_cookiefile():
+                self.log(f"🍪 Fichier cookies actif : {self.cookies_path.get()}")
+            else:
+                self.log(f"⚠️ Fichier cookies vide ou introuvable : {self.cookies_path.get()}")
 
         if saved_jobs:
             self._save_state()
@@ -867,6 +908,17 @@ class VideoDownloaderGUI:
             self.log(f"🌐 Pont extension actif sur http://{BRIDGE_HOST}:{BRIDGE_PORT}")
         except OSError as e:
             self.log(f"⚠️ Pont extension inactif (port {BRIDGE_PORT} occupé ?) : {e}")
+
+    def handle_extension_cookies(self, cookies_txt, count):
+        target_path = os.path.join(APP_DIR, "cookies.txt")
+        try:
+            with open(target_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(cookies_txt)
+            self.cookies_path.set(target_path)
+            self._save_state()
+            self.log(f"🍪 {count} cookies YouTube synchronisés depuis le navigateur → {target_path}")
+        except Exception as e:
+            self.log(f"⚠️ Erreur lors de l'enregistrement des cookies : {e}")
 
     def handle_extension_request(self, data):
         url = (data.get("url") or "").strip()
@@ -922,8 +974,8 @@ class VideoDownloaderGUI:
         self.main_frame = ttk.Frame(self.root, padding="12")
         self.main_frame.pack(fill=tk.BOTH, expand=True)
         self.main_frame.columnconfigure(1, weight=1)
-        self.main_frame.rowconfigure(6, weight=3)
-        self.main_frame.rowconfigure(7, weight=0)
+        self.main_frame.rowconfigure(7, weight=3)
+        self.main_frame.rowconfigure(8, weight=0)
 
         # Row 0 : URL + Analyser
         ttk.Label(self.main_frame, text="URL de la vidéo :").grid(row=0, column=0, sticky=tk.W, pady=5)
@@ -1001,17 +1053,29 @@ class VideoDownloaderGUI:
         path_entry.bind("<Return>", self._on_path_commit)
         ttk.Button(self.main_frame, text="Parcourir...", command=self.browse_folder).grid(row=3, column=2, sticky=tk.E, pady=5)
 
-        # Row 4 : Infos préanalyse
+        # Row 4 : Fichier cookies.txt (optionnel)
+        ttk.Label(self.main_frame, text="Cookies (.txt) :").grid(row=4, column=0, sticky=tk.W, pady=4)
+        cookies_entry = ttk.Entry(self.main_frame, textvariable=self.cookies_path)
+        cookies_entry.grid(row=4, column=1, sticky=tk.EW, padx=(8, 6), pady=4)
+        cookies_entry.bind("<FocusOut>", self._on_cookies_commit)
+        cookies_entry.bind("<Return>", self._on_cookies_commit)
+
+        cookies_btn_frame = ttk.Frame(self.main_frame)
+        cookies_btn_frame.grid(row=4, column=2, sticky=tk.E, pady=4)
+        ttk.Button(cookies_btn_frame, text="Choisir...", command=self.browse_cookies).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(cookies_btn_frame, text="Effacer", width=7, command=self.clear_cookies).pack(side=tk.LEFT)
+
+        # Row 5 : Infos préanalyse
         self.video_info_label = ttk.Label(
             self.main_frame,
             text="Les fichiers sont rangés dans vidéos/ ou music/ (avec sous-dossier artiste + métadonnées).",
             foreground="#555555",
         )
-        self.video_info_label.grid(row=4, column=0, columnspan=3, sticky=tk.W, pady=(4, 4))
+        self.video_info_label.grid(row=5, column=0, columnspan=3, sticky=tk.W, pady=(4, 4))
 
-        # Row 5 : Barre de commandes globale
+        # Row 6 : Barre de commandes globale
         controls_frame = ttk.Frame(self.main_frame)
-        controls_frame.grid(row=5, column=0, columnspan=3, sticky=tk.EW, pady=(4, 8))
+        controls_frame.grid(row=6, column=0, columnspan=3, sticky=tk.EW, pady=(4, 8))
 
         self.add_btn = ttk.Button(controls_frame, text="+ Ajouter à la file", command=self.enqueue_download)
         self.add_btn.pack(side=tk.LEFT, padx=(0, 12))
@@ -1033,9 +1097,9 @@ class VideoDownloaderGUI:
         ttk.Button(controls_frame, text="Annuler tout", command=self.cancel_all_jobs).pack(side=tk.RIGHT, padx=(6, 0))
         ttk.Button(controls_frame, text="Reprendre tout", command=self.resume_all_jobs).pack(side=tk.RIGHT)
 
-        # Row 6 : Liste scrollable des téléchargements
+        # Row 7 : Liste scrollable des téléchargements
         queue_frame = ttk.LabelFrame(self.main_frame, text="Téléchargements", padding="6")
-        queue_frame.grid(row=6, column=0, columnspan=3, sticky=tk.NSEW, pady=(0, 6))
+        queue_frame.grid(row=7, column=0, columnspan=3, sticky=tk.NSEW, pady=(0, 6))
         queue_frame.columnconfigure(0, weight=1)
         queue_frame.rowconfigure(0, weight=1)
 
@@ -1065,7 +1129,7 @@ class VideoDownloaderGUI:
         )
         self.empty_label.pack(fill=tk.X)
 
-        # Row 7 : Journaux (masqués par défaut)
+        # Row 8 : Journaux (masqués par défaut)
         self.log_frame = ttk.LabelFrame(self.main_frame, text="Journal", padding="4")
         self.log_frame.columnconfigure(0, weight=1)
         self.log_frame.rowconfigure(0, weight=1)
@@ -1110,11 +1174,11 @@ class VideoDownloaderGUI:
 
     def _toggle_logs(self):
         if self.show_logs_var.get():
-            self.log_frame.grid(row=7, column=0, columnspan=3, sticky=tk.NSEW)
-            self.main_frame.rowconfigure(7, weight=1)
+            self.log_frame.grid(row=8, column=0, columnspan=3, sticky=tk.NSEW)
+            self.main_frame.rowconfigure(8, weight=1)
         else:
             self.log_frame.grid_remove()
-            self.main_frame.rowconfigure(7, weight=0)
+            self.main_frame.rowconfigure(8, weight=0)
 
     # --- Événements UI ---
 
@@ -1164,6 +1228,27 @@ class VideoDownloaderGUI:
             self._ensure_current_subdirs()
             self._save_state()
             self.log(f"📁 Dossier défini : {folder} (sous-dossiers vidéos/ et music/ prêts)")
+
+    def browse_cookies(self):
+        current = normalize_user_path(self.cookies_path.get())
+        init_dir = os.path.dirname(current) if (current and os.path.isdir(os.path.dirname(current))) else APP_DIR
+        filepath = filedialog.askopenfilename(
+            title="Sélectionner un fichier cookies.txt",
+            initialdir=init_dir,
+            filetypes=[("Fichiers cookies (.txt)", "*.txt"), ("Tous les fichiers", "*.*")],
+        )
+        if filepath:
+            self.cookies_path.set(filepath)
+            self._save_state()
+            if self._get_valid_cookiefile():
+                self.log(f"🍪 Fichier cookies activé : {filepath}")
+            else:
+                self.log(f"⚠️ Ce fichier cookies.txt semble vide (0 cookie) : {filepath}")
+
+    def clear_cookies(self):
+        self.cookies_path.set("")
+        self._save_state()
+        self.log("🍪 Fichier cookies retiré.")
 
     # --- Logs ---
 
@@ -1308,6 +1393,8 @@ class VideoDownloaderGUI:
                 "Installez-le avec : pip install -U \"yt-dlp[default,curl-cffi,deno]\""
             )
 
+        cookiefile = self._get_valid_cookiefile()
+
         self.is_analyzing = True
         self.analyze_btn.configure(state=tk.DISABLED, text="Analyse...")
         self.video_info_label.configure(text="Analyse en cours...")
@@ -1315,12 +1402,12 @@ class VideoDownloaderGUI:
 
         thread = threading.Thread(
             target=self._analysis_worker,
-            args=(url, use_impersonate, self.playlist_var.get()),
+            args=(url, use_impersonate, self.playlist_var.get(), cookiefile),
             daemon=True,
         )
         thread.start()
 
-    def _analysis_worker(self, url, use_impersonate, download_playlist):
+    def _analysis_worker(self, url, use_impersonate, download_playlist, cookiefile):
         try:
             opts = {
                 "quiet": True,
@@ -1331,6 +1418,8 @@ class VideoDownloaderGUI:
                 "retries": 3,
                 "logger": YTDLPLogger(self.log, "[Analyse]"),
             }
+            if cookiefile:
+                opts["cookiefile"] = cookiefile
             if use_impersonate and ImpersonateTarget is not None:
                 opts["impersonate"] = ImpersonateTarget.from_str("chrome")
 
@@ -1573,6 +1662,7 @@ class VideoDownloaderGUI:
             "resolved_out_dir": resolved_out_dir,
             "download_playlist": download_playlist,
             "use_impersonate": use_impersonate,
+            "cookiefile": self._get_valid_cookiefile(),
             "state": initial_state,
             "status": initial_status,
             "cancel_event": threading.Event(),
@@ -1668,6 +1758,7 @@ class VideoDownloaderGUI:
         job["cancel_event"].clear()
         job["state"] = "queued"
         job["status"] = "En attente"
+        job["cookiefile"] = self._get_valid_cookiefile()
         w = job["widgets"]
         if w.get("card") and w["card"].winfo_exists():
             w["meta_label"].configure(text=self._format_meta_line(job))
@@ -1710,12 +1801,15 @@ class VideoDownloaderGUI:
         except ValueError:
             max_workers = 1
 
+        current_cookiefile = self._get_valid_cookiefile()
+
         while len(self.active_job_ids) < max_workers and self.pending_queue:
             job_id = self.pending_queue.popleft()
             job = self.jobs.get(job_id)
             if not job or job["state"] != "queued" or job["cancel_event"].is_set():
                 continue
 
+            job["cookiefile"] = current_cookiefile
             job["state"] = "running"
             self.active_job_ids.add(job_id)
             self._update_job_ui(job_id, "Démarrage...", "Connexion...", indeterminate=True)
@@ -1829,6 +1923,8 @@ class VideoDownloaderGUI:
             "postprocessor_hooks": [postprocessor_hook],
         }
 
+        if job.get("cookiefile"):
+            opts["cookiefile"] = job["cookiefile"]
         if job["use_impersonate"] and ImpersonateTarget is not None:
             opts["impersonate"] = ImpersonateTarget.from_str("chrome")
 
@@ -1836,7 +1932,6 @@ class VideoDownloaderGUI:
         q = job["quality_choice"]
 
         if output_format in ("mp3", "aac"):
-            # Pour AAC, on passe par .m4a afin de supporter tous les tags & pochettes dans Windows
             ffmpeg_codec = "m4a" if output_format == "aac" else "mp3"
             opts["format"] = "bestaudio/best"
             opts["postprocessors"] = [
@@ -2010,6 +2105,8 @@ class VideoDownloaderGUI:
                     "retries": 3,
                     "logger": YTDLPLogger(self.log, f"[#{job_id}]"),
                 }
+                if job.get("cookiefile"):
+                    flat_opts["cookiefile"] = job["cookiefile"]
                 if job["use_impersonate"] and ImpersonateTarget is not None:
                     flat_opts["impersonate"] = ImpersonateTarget.from_str("chrome")
 
